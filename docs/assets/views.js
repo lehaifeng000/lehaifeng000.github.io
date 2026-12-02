@@ -8,7 +8,52 @@ import { blogUrl, blogFetch } from "./blog-api.js";
   const page = counter.dataset.viewPage;
   const total = counter.querySelector("[data-view-total]");
   const format = new Intl.NumberFormat(document.documentElement.lang);
-  let shown = -1;
+  const displayed = new WeakMap();
+  const articleCounters = new Map();
+  const initialCountNote = "阅读量包含设定的初始值和之后去重的访问";
+
+  for (const entry of document.querySelectorAll("#posts .post-entry")) {
+    const link = entry.querySelector("h3 a[href]");
+    const meta = entry.querySelector(".post-meta");
+    if (!link || !meta) continue;
+    const url = new URL(link.href);
+    const article = /^\/(posts\/[a-z0-9][a-z0-9-]{0,63})(?:\/index\.html|\/)$/.exec(url.pathname);
+    if (!article || url.origin !== location.origin) continue;
+
+    const badge = document.createElement("span");
+    badge.className = "view-count";
+    badge.hidden = true;
+    badge.title = initialCountNote;
+    const number = document.createElement("span");
+    badge.append("阅读量 ", number);
+    meta.append(badge);
+    articleCounters.set(article[1], { badge, number });
+  }
+  if (page.startsWith("posts/")) counter.title = initialCountNote;
+
+  function display(badge, number, value) {
+    if (!Number.isSafeInteger(value) || value < (displayed.get(badge) ?? 0)) return;
+    displayed.set(badge, value);
+    number.textContent = format.format(value);
+    badge.hidden = false;
+  }
+
+  async function updateArticleCounters() {
+    if (!articleCounters.size) return;
+    const url = new URL(endpoint);
+    url.searchParams.set("scope", "articles");
+    try {
+      const response = await blogFetch(url);
+      if (!response.ok) return;
+      const { totals } = await response.json();
+      if (!totals || typeof totals !== "object" || Array.isArray(totals)) return;
+      for (const [article, { badge, number }] of articleCounters) {
+        display(badge, number, totals[article] ?? 0);
+      }
+    } catch {
+      // Keep any displayed count when refreshing the list fails.
+    }
+  }
 
   async function browserId() {
     const key = "blog-views:v1:" + page;
@@ -45,21 +90,22 @@ import { blogUrl, blogFetch } from "./blog-api.js";
       const response = await blogFetch(url, options);
       if (!response.ok) return;
       const result = await response.json();
-      if (Number.isSafeInteger(result.total) && result.total >= 0 && result.total >= shown) {
-        shown = result.total;
-        total.textContent = format.format(result.total);
-        counter.hidden = false;
-      }
+      display(counter, total, result.total);
     } catch {
       // A network failure leaves the article and any displayed total intact.
     }
   }
 
+  function refresh() {
+    update();
+    updateArticleCounters();
+  }
+
   function onOpen() {
     if (document.prerendering) {
-      document.addEventListener("prerenderingchange", update, { once: true });
+      document.addEventListener("prerenderingchange", refresh, { once: true });
     } else {
-      update();
+      refresh();
     }
   }
 

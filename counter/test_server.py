@@ -35,7 +35,7 @@ class ViewCounterTest(unittest.TestCase):
         payload = self.api({
             "REQUEST_METHOD": method,
             "PATH_INFO": route,
-            "QUERY_STRING": "&".join(filter(None, (f"page={page}", query))) if method == "GET" else "",
+            "QUERY_STRING": "&".join(filter(None, (f"page={page}" if page else "", query))) if method == "GET" else "",
             "HTTP_ORIGIN": origin,
             "CONTENT_LENGTH": str(len(body)),
             "CONTENT_TYPE": "application/json",
@@ -77,6 +77,23 @@ class ViewCounterTest(unittest.TestCase):
         self.assertEqual(self.request("GET", page="posts/numpy-bp")["data"], {"total": 1})
         self.assertEqual(self.request("GET")["data"], {"total": 0})
 
+
+    def test_article_summary_shares_seeded_totals_without_counting_a_view(self):
+        page = "posts/fpga-multi-sink-routing"
+        self.api.counts.seed({page: 76, "posts/removed-article": 90})
+        self.api.counts.seed({page: 100})
+        self.assertEqual(self.request("POST", page)["data"], {"total": 77})
+        self.assertEqual(self.request("POST", page)["data"], {"total": 77})
+        self.assertEqual(self.request("POST")["data"], {"total": 1})
+
+        for _ in range(2):
+            result = self.request("GET", page=None, query="scope=articles")
+            self.assertEqual(result["status"], "200 OK")
+            self.assertEqual(result["data"], {"totals": {page: 77}})
+        restarted = BlogAPI(self.database, PAGES, ORIGIN)
+        self.assertEqual(restarted.counts.read(page), 77)
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute("SELECT total FROM totals WHERE page = ?", (page,)).fetchone(), (1,))
 
     def test_guest_comment_and_github_reply(self):
         page = "posts/keydebounce"

@@ -26,6 +26,10 @@ class ViewCounts:
                     page TEXT PRIMARY KEY,
                     total INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS view_baselines (
+                    page TEXT PRIMARY KEY,
+                    total INTEGER NOT NULL CHECK (total >= 0)
+                );
                 CREATE TABLE IF NOT EXISTS recent (
                     visitor BLOB PRIMARY KEY,
                     counted_at INTEGER NOT NULL
@@ -38,12 +42,31 @@ class ViewCounts:
 
     @staticmethod
     def total(db, page):
-        row = db.execute("SELECT total FROM totals WHERE page = ?", (page,)).fetchone()
-        return 0 if row is None else row[0]
+        return db.execute("""
+            SELECT COALESCE((SELECT total FROM totals WHERE page = ?), 0)
+                 + COALESCE((SELECT total FROM view_baselines WHERE page = ?), 0)
+        """, (page, page)).fetchone()[0]
 
     def read(self, page):
         with closing(self.connect()) as db:
             return self.total(db, page)
+
+    def read_articles(self):
+        with closing(self.connect()) as db:
+            return dict(db.execute("""
+                SELECT page, SUM(total) FROM (
+                    SELECT page, total FROM totals WHERE page LIKE 'posts/%'
+                    UNION ALL
+                    SELECT page, total FROM view_baselines WHERE page LIKE 'posts/%'
+                ) GROUP BY page
+            """))
+
+    def seed(self, baselines):
+        with closing(self.connect()) as db, db:
+            db.executemany("""
+                INSERT INTO view_baselines VALUES (?, ?)
+                ON CONFLICT(page) DO NOTHING
+            """, baselines.items())
 
     def record(self, page, visitor, now=None):
         digest = sha256(f"{page}\0{visitor}".encode()).digest()
@@ -135,6 +158,11 @@ class BlogAPI:
                 return respond("200 OK", self.comments.inbox(data))
             except ValueError:
                 return respond("400 Bad Request")
+        if reading and route == ROUTE and data.get("scope") == "articles":
+            return respond("200 OK", {"totals": {
+                page: total for page, total in self.counts.read_articles().items()
+                if self.known_page(page)
+            }})
         page = data.get("page")
         if not self.known_page(page) or (discussion and page == "home"):
             return respond("404 Not Found")
