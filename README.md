@@ -10,8 +10,8 @@
 
 ## 搜索收录
 
-新增或修改文章后，在仓库根目录运行 `python -B tools/sync_search.py`。脚本从首页已列出的文章生成 `sitemap.xml`、`robots.txt`、规范网址和结构化数据。`python -B tools/sync_search.py --check` 可以检查这些文件是否已同步。
+新增或修改文章后，在仓库根目录运行 `python -B tools/sync_search.py`。脚本从首页已列出的文章生成 `sitemap.xml`、`sitemap.txt`、`robots.txt`、规范网址和结构化数据。`python -B tools/sync_search.py --check` 可以检查这些文件是否已同步。
 
-在 Google Search Console 和 Bing Webmaster Tools 中提交 [站点地图](https://lehaifeng000.github.io/sitemap.xml)。GitHub Pages 用现有网址的 URL 前缀资源，验证文件放在发布目录 `docs/` 中。
+在 Google Search Console 提交 [纯文本地图](https://lehaifeng000.github.io/sitemap.txt)，在 Bing Webmaster Tools 提交 [XML 地图](https://lehaifeng000.github.io/sitemap.xml)。两份地图由同一批规范网址生成。GitHub Pages 用现有网址的 URL 前缀资源，验证文件放在发布目录 `docs/` 中。
 
 GitHub Pages 部署完成后，用 `python -B tools/submit_indexnow.py <文章规范网址>` 通知支持 IndexNow 的搜索引擎。一次可以传入多个新增或更新的网址。首次接入时，用 `--all` 提交站点地图中的所有网址。

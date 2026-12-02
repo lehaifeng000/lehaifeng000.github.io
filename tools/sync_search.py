@@ -107,7 +107,12 @@ def build():
         '<?xml version="1.0" encoding="utf-8"?>\n'
         + ET.tostring(sitemap, encoding="unicode") + "\n"
     )
-    files[ROOT / "robots.txt"] = f"User-agent: *\nAllow: /\n\nSitemap: {SITE}/sitemap.xml\n"
+    files[ROOT / "sitemap.txt"] = "\n".join(url for _, url in paths) + "\n"
+    files[ROOT / "robots.txt"] = (
+        "User-agent: *\nAllow: /\n\n"
+        f"Sitemap: {SITE}/sitemap.xml\n"
+        f"Sitemap: {SITE}/sitemap.txt\n"
+    )
     return files, len(paths)
 
 
