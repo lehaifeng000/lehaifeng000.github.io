@@ -100,6 +100,7 @@ img { max-width: 100%; display: block; }
 .migrated-prose pre, .table-scroll { max-width: 100%; margin: 0 0 1.15rem; overflow-x: auto; }
 .migrated-prose pre { padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); line-height: 1.6; }
 .migrated-prose pre code { padding: 0; background: transparent; }
+.prose .math.block { max-width: 100%; margin-bottom: 1.15rem; overflow-x: auto; padding-block: .25rem; }
 .migrated-prose table { min-width: 29rem; border-collapse: collapse; }
 .migrated-prose th, .migrated-prose td { padding: .4rem .65rem; border: 1px solid var(--line); text-align: left; }
 .migrated-prose th { background: var(--surface); }

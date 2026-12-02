@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="FPGA 布线时怎样把一个驱动端接到多个接收端？用三 sink 算例讲清多源搜索、增量接枝、增量代价和拥塞重布。">
+  <title>FPGA 布局布线中如何为多接收端信号构建路由树 | haifeng 的技术博客</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../../assets/blog.css">
+  <script type="module" src="../../assets/views.js"></script>
+  <script type="module" src="../../assets/comments.js"></script>
+  <!-- Search metadata -->
+  <link rel="canonical" href="https://lehaifeng000.github.io/posts/fpga-multi-sink-routing/index.html">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "BlogPosting",
+    "url": "https://lehaifeng000.github.io/posts/fpga-multi-sink-routing/index.html",
+    "inLanguage": "zh-CN",
+    "description": "FPGA 布线时怎样把一个驱动端接到多个接收端？用三 sink 算例讲清多源搜索、增量接枝、增量代价和拥塞重布。",
+    "headline": "FPGA 布局布线中如何为多接收端信号构建路由树",
+    "author": {
+      "@type": "Person",
+      "name": "haifeng",
+      "url": "https://github.com/lehaifeng000"
+    },
+    "mainEntityOfPage": {
+      "@type": "WebPage",
+      "@id": "https://lehaifeng000.github.io/posts/fpga-multi-sink-routing/index.html"
+    }
+  }
+  </script>
+  <!-- End search metadata -->
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到正文</a>
+  <header class="site-header">
+    <div class="wrap header-row">
+      <a class="site-mark" href="../../index.html"><span class="monogram" aria-hidden="true">HF</span><span>haifeng 的技术博客</span></a>
+      <nav aria-label="站点导航">
+        <a href="../../index.html#posts">文章</a>
+        <a href="https://github.com/lehaifeng000">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap" id="main">
+    <article aria-labelledby="post-title">
+      <header class="post-top">
+        <a class="breadcrumb" href="../../index.html#posts">返回文章列表</a>
+        <p class="post-meta"><time datetime="2026-12-02">2026.12.02</time><span class="meta-divider" aria-hidden="true"></span><span class="post-category">FPGA 布线</span><span class="meta-divider" aria-hidden="true"></span><span>haifeng</span><span class="view-count" data-view-page="posts/fpga-multi-sink-routing" hidden>阅读量 <span data-view-total></span></span></p>
+        <h1 id="post-title">FPGA 布局布线中如何为多接收端信号构建路由树</h1>
+      </header>
+      <div class="reading-grid">
+        <aside class="toc" aria-label="本文导航">
+          <details open>
+            <summary>本文目录</summary>
+            <ol>
+              <li><a href="#resource-graph">1. 把布线看成在有向图上找路</a></li>
+              <li><a href="#worked-example">2. 用三个 sink 算一遍</a></li>
+              <li><a href="#search-frontier">3. 接完一支后，搜索怎样继续</a></li>
+              <li><a href="#congestion-and-timing">4. 资源紧张或有时序要求时怎样选路</a></li>
+              <li><a href="#reroute-subtree">5. 重布时怎样接回原来的一整棵子树</a></li>
+              <li><a href="#verify-routing">6. 所有 sink 接完后，怎么知道结果能用</a></li>
+            </ol>
+          </details>
+        </aside>
+        <div class="prose migrated-prose">
+          <p>FPGA 逻辑单元摆好以后，布线器要把一个输出脚接到使用这条信号的所有输入脚。比如一根控制信号由一个触发器发出，右边有三个逻辑单元都要用它。到这几个接收端的路有一部分是顺路的，能不能先布一段主干，再从中间各接一条支路？</p>
+
+          <p>可以。一个常见做法是<strong>先接好一个接收端，再从已布好的线中找下一条支路的起点</strong>。这样，最后得到的是以驱动端为根的一棵路由树。两个接收端可以共用同一段主干线，分开以后再用自己的支路。下面用三个接收端算一遍，再看搜索和拥塞重布怎么实现。</p>
+
+          <h2 id="resource-graph">1. 把布线看成在有向图上找路</h2>
+
+          <p>可以把 FPGA 的布线资源看成一张有向图 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>G</mi><mo>=</mo><mo stretchy="false">(</mo><mi>V</mi><mo>,</mo><mi>E</mi><mo stretchy="false">)</mo></mrow></math></span>。节点代表可用的线段或其他路由资源，边代表可以沿哪个方向接过去。可编程连接通常用 <strong>PIP</strong>（Programmable Interconnect Point）表示。两段线画得很近，也要有允许该方向的连接才能接上。</p>
+
+          <p>一条普通数据 net 有一个驱动端（driver）和一个或多个接收端（sink）。把 driver 当作树根，每个 sink 都需要一条从根出发的有向路径。某些接收引脚可以从多个合法的布线资源进站点。实现时可以给一个 sink 登记多个候选入口，接中其中一个后，停用这个 sink 的其他入口，并保留到实际引脚的末段连接。</p>
+
+          <figure><a href="figures/01-route-tree-growth.png"><img alt="三接收端路由树的增长过程。先接 S1，再从 B 接 S2，最后从 C 接 S3。" decoding="async" height="1484" loading="lazy" src="figures/01-route-tree-growth.png" width="2035"/></a><figcaption>三次接入依次从 D、B、C 出发，新增代价分别是 5、3、2。 点击可查看大图。</figcaption></figure>
+
+          <h2 id="worked-example">2. 用三个 sink 算一遍</h2>
+
+          <p>图里的数字是用来手算的固定边权。先让队列只按已经走过的代价选路。初始树里只有 driver <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>D</mi></mrow></math></span>。</p>
+
+          <div aria-label="三次接入的增量布线代价" class="table-scroll" role="region" tabindex="0"><table>
+          <thead>
+          <tr>
+          <th scope="col">接入前</th>
+          <th scope="col">从当前树到剩余目标的最小新增代价</th>
+          <th scope="col">本次接入的支路</th>
+          <th scope="col" style="text-align:right">当前树的总权重</th>
+          </tr>
+          </thead>
+          <tbody>
+          <tr>
+          <th scope="row">只有 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>D</mi></mrow></math></span></th>
+          <td><span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>S</mi><mn>1</mn></msub><mo>=</mo><mn>5</mn></mrow></math></span>，<span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>S</mi><mn>2</mn></msub><mo>=</mo><mn>6</mn></mrow></math></span>，<span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>S</mi><mn>3</mn></msub><mo>=</mo><mn>7</mn></mrow></math></span></td>
+          <td><span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>D</mi><mo>→</mo><mi>A</mi><mo>→</mo><mi>B</mi><mo>→</mo><msub><mi>S</mi><mn>1</mn></msub></mrow></math></span>，新增 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mn>2</mn><mo>+</mo><mn>2</mn><mo>+</mo><mn>1</mn><mo>=</mo><mn>5</mn></mrow></math></span></td>
+          <td style="text-align:right">5</td>
+          </tr>
+          <tr>
+          <th scope="row">已接 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>S</mi><mn>1</mn></msub></mrow></math></span></th>
+          <td><span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>S</mi><mn>2</mn></msub><mo>=</mo><mn>3</mn></mrow></math></span>，<span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>S</mi><mn>3</mn></msub><mo>=</mo><mn>4</mn></mrow></math></span></td>
+          <td><span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>B</mi><mo>→</mo><mi>C</mi><mo>→</mo><msub><mi>S</mi><mn>2</mn></msub></mrow></math></span>，新增 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mn>2</mn><mo>+</mo><mn>1</mn><mo>=</mo><mn>3</mn></mrow></math></span></td>
+          <td style="text-align:right">8</td>
+          </tr>
+          <tr>
+          <th scope="row">已接 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>S</mi><mn>1</mn></msub></mrow></math></span> 和 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>S</mi><mn>2</mn></msub></mrow></math></span></th>
+          <td><span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>S</mi><mn>3</mn></msub><mo>=</mo><mn>2</mn></mrow></math></span></td>
+          <td><span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>C</mi><mo>→</mo><msub><mi>S</mi><mn>3</mn></msub></mrow></math></span>，新增 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mn>2</mn></mrow></math></span></td>
+          <td style="text-align:right">10</td>
+          </tr>
+          </tbody>
+          </table></div>
+
+          <p>刚开始单看 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>S</mi><mn>2</mn></msub></mrow></math></span>，从 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>D</mi></mrow></math></span> 经 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>X</mi></mrow></math></span> 过去只要 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mn>6</mn></mrow></math></span>，经 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>A</mi><mo>,</mo><mi>B</mi><mo>,</mo><mi>C</mi></mrow></math></span> 过去要 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mn>7</mn></mrow></math></span>。等第一支已经用了 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>D</mi><mo>→</mo><mi>A</mi><mo>→</mo><mi>B</mi></mrow></math></span>，从 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>B</mi></mrow></math></span> 分出去只要再付 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mn>3</mn></mrow></math></span>。接好第二支以后，<span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>C</mi></mrow></math></span> 又成了第三支的新起点。</p>
+
+          <p>设 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>T</mi><mi>k</mi></msub></mrow></math></span> 是已接完 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>k</mi></mrow></math></span> 支的树，<span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>F</mi><mi>k</mi></msub></mrow></math></span> 是树上允许作为搜索起点的节点集合。在这个边权固定、非负的模型里，可以想象有个虚拟起点，以零代价连到 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>F</mi><mi>k</mi></msub></mrow></math></span> 中的每个点。接到剩余目标 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>s</mi></mrow></math></span> 的最低代价，就是从这些起点出发的最短路里的最小值。</p>
+
+          <div class="math block">
+          <math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>d</mi><mrow><msub><mi>T</mi><mi>k</mi></msub></mrow></msub><mo stretchy="false">(</mo><mi>s</mi><mo stretchy="false">)</mo><mo>=</mo><msub><mo>min</mo><mrow><mi>x</mi><mo>∈</mo><msub><mi>F</mi><mi>k</mi></msub></mrow></msub><msub><mi>d</mi><mi>G</mi></msub><mo stretchy="false">(</mo><mi>x</mi><mo>,</mo><mi>s</mi><mo stretchy="false">)</mo><mo>.</mo></mrow></math>
+          </div>
+
+          <p>找到一条新支路 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>P</mi><mi>k</mi></msub></mrow></math></span>，把它的边并到当前树里。新增代价只算本次用上的边。</p>
+
+          <div class="math block">
+          <math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>E</mi><mo stretchy="false">(</mo><msub><mi>T</mi><mrow><mi>k</mi><mo>+</mo><mn>1</mn></mrow></msub><mo stretchy="false">)</mo><mo>=</mo><mi>E</mi><mo stretchy="false">(</mo><msub><mi>T</mi><mi>k</mi></msub><mo stretchy="false">)</mo><mo>∪</mo><mi>E</mi><mo stretchy="false">(</mo><msub><mi>P</mi><mi>k</mi></msub><mo stretchy="false">)</mo><mo>,</mo><mspace width="2em"></mspace><mi>Δ</mi><msub><mi>W</mi><mi>k</mi></msub><mo>=</mo><munder><mo>∑</mo><mrow><mi>e</mi><mo>∈</mo><mi>E</mi><mo stretchy="false">(</mo><msub><mi>P</mi><mi>k</mi></msub><mo stretchy="false">)</mo><mi>⧵</mi><mi>E</mi><mo stretchy="false">(</mo><msub><mi>T</mi><mi>k</mi></msub><mo stretchy="false">)</mo></mrow></munder><mi>w</mi><mo stretchy="false">(</mo><mi>e</mi><mo stretchy="false">)</mo><mo>.</mo></mrow></math>
+          </div>
+
+          <p>图里逐支接入的树权是 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mn>5</mn><mo>+</mo><mn>3</mn><mo>+</mo><mn>2</mn><mo>=</mo><mn>10</mn></mrow></math></span>。如果三个 sink 各自从 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>D</mi></mrow></math></span> 做最短路，再把结果并起来，本例会选中经 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>X</mi></mrow></math></span> 和 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>Y</mi></mrow></math></span> 的独立分支，树权是 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mn>5</mn><mo>+</mo><mn>6</mn><mo>+</mo><mn>7</mn><mo>=</mo><mn>18</mn></mrow></math></span>。差别就在于<strong>什么时候让后续搜索复用前面已经选好的线</strong>。这种逐支加进来的策略是贪心的。先接哪个 sink 会改变后续的起点，也可能改变最后得到的树。</p>
+
+          <h2 id="search-frontier">3. 接完一支后，搜索怎样继续</h2>
+
+          <p>要跟踪的状态有三份：已布好的路由树、还没接的目标、优先队列里的候选。候选记录至少要能找到当前节点、累计代价和前驱。命中一个目标后，沿前驱回溯，把选中的线路并进树里。回溯到树上的出发点就够了，之前从 driver 到这个出发点的那段已经在树里。</p>
+
+          <figure><a href="figures/02-search-frontier.png"><img alt="从命中候选入口到并入路由树和新增搜索起点，以及如何处理队列里的旧候选。" decoding="async" height="840" loading="lazy" src="figures/02-search-frontier.png" width="2032"/></a><figcaption>接入新支路后，更新目标集合和已布线路，并把新的起点补入队列。 点击可查看大图。</figcaption></figure>
+
+          <p>实现上，可以每接好一支就重开一次多源搜索。也可以保留原队列，只把这次新接上的节点作为起点补进去。用后面这种方式时，下面两种情况要处理好。</p>
+
+          <ul>
+          <li><strong>旧候选的目标已经接好。</strong> 出队时检查目标是否还有效。若引导估价依赖这个目标，改用剩余目标重新估价，再按新的优先级处理。</li>
+          <li><strong>同一个节点找到了更便宜的走法。</strong> 比如原来从 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>D</mi></mrow></math></span> 到 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>C</mi></mrow></math></span> 的候选代价是 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mn>6</mn></mrow></math></span>。第一支接好后，从新起点 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>B</mi></mrow></math></span> 到 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>C</mi></mrow></math></span> 只要 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mn>2</mn></mrow></math></span>。把节点记录的最优代价更新为 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mn>2</mn></mrow></math></span>，旧记录出队时按过期项跳过。</li>
+          </ul>
+
+          <p>下面用一小段 C++ 风格的伪代码串起这个循环。<code>find_next_branch()</code> 从队列里找一个有效命中，再沿前驱回溯出支路。接入以后，就可以用这段支路上的节点继续搜。</p>
+
+          <pre><code class="language-cpp">seed(queue, driver, 0);
+while (!pending.empty()) {
+    auto branch = find_next_branch(queue, pending);
+    if (!branch) return false;
+    tree.add(branch-&gt;path);
+    pending.retire(branch-&gt;sink);
+    seed_if_better(queue, branch-&gt;path.nodes(), 0);
+}
+</code></pre>
+
+          <p>如果队列耗尽还有未接目标，就要由外层决定怎样放宽搜索范围，或者回退重布。还有个省队列空间的办法。为一棵已布好的树重新选起点时，优先考虑那些有合法出边通往树外的节点。若某个待接目标的入口本来就在树里，也要检查它能否直接接入。</p>
+
+          <h2 id="congestion-and-timing">4. 资源紧张或有时序要求时怎样选路</h2>
+
+          <p>手算时只比较固定边权。真实布线时，一段线可能被别的 net 占了，同样的跳数也可能走出不同的延时。可以把从 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>u</mi></mrow></math></span> 到 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>v</mi></mrow></math></span> 的累计代价和队列优先级写成下面这样。</p>
+
+          <div class="math block">
+          <math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mtable><mtr><mtd columnalign="left"><mi>g</mi><mo stretchy="false">(</mo><mi>v</mi><mo stretchy="false">)</mo><mo>=</mo><mi>g</mi><mo stretchy="false">(</mo><mi>u</mi><mo stretchy="false">)</mo><mo>+</mo><msub><mi>c</mi><mrow><mrow><mi mathvariant="normal">n</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">d</mi><mi mathvariant="normal">e</mi></mrow></mrow></msub><mo stretchy="false">(</mo><mi>v</mi><mo stretchy="false">)</mo><mo>+</mo><msub><mi>c</mi><mrow><mrow><mi mathvariant="normal">s</mi><mi mathvariant="normal">t</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">p</mi></mrow></mrow></msub><mo stretchy="false">(</mo><mi>u</mi><mo>,</mo><mi>v</mi><mo stretchy="false">)</mo><mo>,</mo></mtd></mtr><mtr><mtd columnalign="left"><mi>f</mi><mo stretchy="false">(</mo><mi>v</mi><mo stretchy="false">)</mo><mo>=</mo><mi>g</mi><mo stretchy="false">(</mo><mi>v</mi><mo stretchy="false">)</mo><mo>+</mo><mi>h</mi><mo stretchy="false">(</mo><mi>v</mi><mo stretchy="false">)</mo><mo>.</mo></mtd></mtr></mtable></mrow></math>
+          </div>
+
+          <p><span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>c</mi><mrow><mrow><mi mathvariant="normal">n</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">d</mi><mi mathvariant="normal">e</mi></mrow></mrow></msub></mrow></math></span> 可以包含线段的基础代价、当前拥塞和上几轮的历史拥塞。<span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>c</mi><mrow><mrow><mi mathvariant="normal">s</mi><mi mathvariant="normal">t</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">p</mi></mrow></mrow></msub></mrow></math></span> 可以包含经过一个可编程开关的代价。<span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>h</mi></mrow></math></span> 用来估算从当前节点到剩余目标还要走多少。把 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>h</mi></mrow></math></span> 设成零，就是上面按累计代价扩展的例子。</p>
+
+          <p>比如给容量为 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>K</mi><mo stretchy="false">(</mo><mi>v</mi><mo stretchy="false">)</mo></mrow></math></span> 的资源设计一项拥塞代价。设 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>u</mi><mi>i</mi></msub><mo stretchy="false">(</mo><mi>v</mi><mo stretchy="false">)</mo></mrow></math></span> 是第 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>i</mi></mrow></math></span> 轮已有的其他 net 占用数，<span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>H</mi><mi>i</mi></msub><mo stretchy="false">(</mo><mi>v</mi><mo stretchy="false">)</mo></mrow></math></span> 是历史惩罚，可以用这个示意模型：</p>
+
+          <div class="math block">
+          <math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>c</mi><mrow><mrow><mi mathvariant="normal">n</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">d</mi><mi mathvariant="normal">e</mi></mrow><mo>,</mo><mi>i</mi></mrow></msub><mo stretchy="false">(</mo><mi>v</mi><mo stretchy="false">)</mo><mo>=</mo><mi>b</mi><mo stretchy="false">(</mo><mi>v</mi><mo stretchy="false">)</mo><mo>+</mo><msub><mi>λ</mi><mi>i</mi></msub><mo>max</mo><mo fence="true" maxsize="1.2em" minsize="1.2em" stretchy="true">(</mo><mn>0</mn><mo>,</mo><msub><mi>u</mi><mi>i</mi></msub><mo stretchy="false">(</mo><mi>v</mi><mo stretchy="false">)</mo><mo>+</mo><mn>1</mn><mo>−</mo><mi>K</mi><mo stretchy="false">(</mo><mi>v</mi><mo stretchy="false">)</mo><mo fence="true" maxsize="1.2em" minsize="1.2em" stretchy="true">)</mo><mo>+</mo><msub><mi>μ</mi><mi>i</mi></msub><msub><mi>H</mi><mi>i</mi></msub><mo stretchy="false">(</mo><mi>v</mi><mo stretchy="false">)</mo><mo>.</mo></mrow></math>
+          </div>
+
+          <p>这里的 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mo>+</mo><mn>1</mn></mrow></math></span> 代表正在尝试接入的这条 net，<span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>λ</mi><mi>i</mi></msub></mrow></math></span> 和 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>μ</mi><mi>i</mi></msub></mrow></math></span> 分别控制当前拥塞和历史拥塞的影响。同一个 net 的三个 sink 共用一段主干，主干仍只登记一个使用者。第二条 net 也想用这段资源时，才会新增一个使用者。容量冲突可以在迭代中调高代价，让后续重布更愿意绕开。</p>
+
+          <p>树上起点的零代价只用于计算这次要新增的布线。<strong>如果目标是优化时序，从 driver 到分支点已经花掉的延时仍然要算进去。</strong> 一个分支点离 sink 更近，但信号到那个分支点更晚，最后未必更快。时序驱动的搜索可以给每个树上起点带上它的到达代价，再比较后面的支路。</p>
+
+          <h2 id="reroute-subtree">5. 重布时怎样接回原来的一整棵子树</h2>
+
+          <p>上面的例子是从 driver 逐支长出新树。到了拥塞重布，路由器手里已经有上轮的树。比如主干中间的资源 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>X</mi></mrow></math></span> 冲突，切掉之后，driver 这边的分支还连着，右边以 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>R</mi></mrow></math></span> 为根的三个 sink 一起断开了。</p>
+
+          <figure><a href="figures/03-retained-subtree.png"><img alt="切掉冲突资源 X 后保留 driver 侧和 R 的子树，再从 A 经 Y 接回 R。" decoding="async" height="907" loading="lazy" src="figures/03-retained-subtree.png" width="2035"/></a><figcaption>绕开冲突资源 X，通过入口 R 接回整棵子树。 点击可查看大图。</figcaption></figure>
+
+          <p>如果检查确认了 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>R</mi></mrow></math></span> 下面的线还能继续用，就把这棵子树暂时保留，并把 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>R</mi></mrow></math></span> 当作一个待接的入口。找到 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>A</mi><mo>→</mo><mi>Y</mi><mo>→</mo><mi>R</mi></mrow></math></span> 以后，把新绕行段和原来的子树接回主树，三个 sink 就一起恢复连通。这里要验证 <span class="math inline"><math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>R</mi></mrow></math></span> 确实可以按正确方向进入，子树内部的连接和资源占用也仍然有效。保留条件不满足时，受影响的 sink 重新进入待布集合。</p>
+
+          <h2 id="verify-routing">6. 所有 sink 接完后，怎么知道结果能用</h2>
+
+          <p>补齐每个 sink 选中的末段连接后，可以用最终留下的 PIP 建出一张有向图，从 driver 做一次可达性检查。每个 sink 都应当能从 driver 到达。需要清掉冗余边时，可以从各个 sink 沿遍历前驱回到 driver，只保留支撑连通的线路。最后按保留下来的线路重新统计每条 net 占用了哪些资源，再检查有没有超容量的资源。</p>
+
+          <p>用一句话记住这个过程。<strong>先接一支，把它加进树，再让下一支从已有线路分出去。</strong> 一次接好多个 sink 靠的是支路共用，遇到拥塞时也可以沿着同一思路，把仍能使用的整段子树接回来。</p>
+
+          <p>进一步对照开源布线器里的路由树接口，可以看 <a href="https://docs.verilogtorouting.org/en/latest/api/vpr/route_tree/">VPR 的 Route Tree 文档</a>。</p>
+        </div>
+      </div>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-row"><span>© 2026 haifeng</span><a href="../../index.html#posts">返回文章列表</a></div>
+  </footer>
+</body>
+</html>
