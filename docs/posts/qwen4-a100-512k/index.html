@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="用 llama.cpp 在单张 A100 40 GB 上部署 Qwen4-35B-A3B Q6_K，把 PLE 查表权重放进系统内存，实测 52 万 token，并接入 OpenCode。">
+  <title>单张 A100 40 GB 部署 Qwen4-35B-A3B Q6_K，实测 52 万 token | haifeng 的技术博客</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../../assets/blog.css">
+  <script type="module" src="../../assets/views.js"></script>
+  <script type="module" src="../../assets/comments.js"></script>
+  <!-- Search metadata -->
+  <link rel="canonical" href="https://lehaifeng000.github.io/posts/qwen4-a100-512k/index.html">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "BlogPosting",
+    "url": "https://lehaifeng000.github.io/posts/qwen4-a100-512k/index.html",
+    "inLanguage": "zh-CN",
+    "description": "用 llama.cpp 在单张 A100 40 GB 上部署 Qwen4-35B-A3B Q6_K，把 PLE 查表权重放进系统内存，实测 52 万 token，并接入 OpenCode。",
+    "headline": "用一张 A100 40 GB 部署 Qwen4，实测 52 万 token",
+    "author": {
+      "@type": "Person",
+      "name": "haifeng",
+      "url": "https://github.com/lehaifeng000"
+    },
+    "mainEntityOfPage": {
+      "@type": "WebPage",
+      "@id": "https://lehaifeng000.github.io/posts/qwen4-a100-512k/index.html"
+    }
+  }
+  </script>
+  <!-- End search metadata -->
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到正文</a>
+  <header class="site-header">
+    <div class="wrap header-row">
+      <a class="site-mark" href="../../index.html"><span class="monogram" aria-hidden="true">HF</span><span>haifeng 的技术博客</span></a>
+      <nav aria-label="站点导航">
+        <a href="../../index.html#posts">文章</a>
+        <a href="https://github.com/lehaifeng000">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap" id="main">
+    <article aria-labelledby="post-title">
+      <header class="post-top">
+        <a class="breadcrumb" href="../../index.html#posts">返回文章列表</a>
+        <p class="post-meta"><time datetime="2026-12-09">2026.12.09</time><span class="meta-divider" aria-hidden="true"></span><span class="post-category">大模型部署</span><span class="meta-divider" aria-hidden="true"></span><span>haifeng</span><span class="view-count" data-view-page="posts/qwen4-a100-512k" hidden>阅读量 <span data-view-total></span></span></p>
+        <h1 id="post-title">用一张 A100 40 GB 部署 Qwen4，实测 52 万 token</h1>
+      </header>
+      <div class="reading-grid">
+        <aside class="toc" aria-label="本文导航">
+          <details open>
+            <summary>本文目录</summary>
+            <ol>
+              <li><a href="#why">为什么想只用一张卡</a></li>
+              <li><a href="#memory">47.5 GiB 的权重怎么装进一张 40 GB 卡</a></li>
+              <li><a href="#launch">用 llama.cpp 启动 512K 服务</a></li>
+              <li><a href="#verify">怎么验证接近 512K 时还能读到开头</a></li>
+              <li><a href="#opencode">最后接进 OpenCode</a></li>
+            </ol>
+          </details>
+        </aside>
+        <div class="prose migrated-prose">
+          <h2 id="why">为什么想只用一张卡</h2>
+          <p>我想在服务器上跑一个可以接进 OpenCode 的 Qwen4。碰到长日志或者多份文档时，可以一起丢进去对照，平时也可以拿来跑普通对话和工具调用。机器有两张 A100，每张 40 GB，另一张还有别的任务在用。我先想弄清楚一件事：只拿一张卡，能不能跑高一点的量化精度，还能把上下文开到 512K？</p>
+          <p>最后我用的是 Qwen4-35B-A3B 的社区 <code>Q6_K</code> GGUF。<strong>单张卡实测接收了 520,000 token，找回了长输入开头的校验词。整次耗时 6 分 25 秒，显存峰值 35.4 GiB。</strong> 下面按我配环境时的顺序写。</p>
+
+          <h2 id="memory">47.5 GiB 的权重怎么装进一张 40 GB 卡</h2>
+          <p>这份 GGUF 文件约 51.0 GB，换成二进制单位约 47.5 GiB。其中约 20.3 GiB 是 PLE，也就是模型按相邻 token 组合查的一张嵌入表。它可以留在系统内存。剩下的主体权重由 GPU 加载，GPU 上还要给对话的 KV 缓存和计算缓冲留空间。<a href="https://huggingface.co/blog/qwen4#what-is-new-with-qwen4">Qwen4 架构说明</a> · <a href="https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF">社区权重和文件列表</a></p>
+          <figure>
+            <a href="qwen4-memory-layout.png"><img src="qwen4-memory-layout.png" width="1440" height="620" loading="lazy" decoding="async" alt="Qwen4 的 Q6_K 权重文件约 47.5 GiB。加载时约 20.3 GiB 的 PLE 查表权重放在系统内存。A100 显存存放主体权重、KV 缓存和计算缓冲，实测峰值 35.4 GiB。"></a>
+            <figcaption>PLE 查表放在系统内存。右侧的 35.4 GiB 是长输入验收期间的显存峰值。</figcaption>
+          </figure>
+          <p><code>Q6_K</code> 是模型权重的量化档位。上下文另有一份 KV 缓存，用来复用已经处理过的 token。我给 K 和 V 都选了 <code>q8_0</code>，同时开启 Flash Attention。PLE 占用的系统内存也要提前留够，还要算上同一台机器正在运行的其他任务。</p>
+
+          <h2 id="launch">用 llama.cpp 启动 512K 服务</h2>
+          <p>我用的是 Linux 上的 CUDA 版 <code>llama.cpp b13065</code>。权重下完后，先用 <code>sha256sum</code> 算文件的 SHA-256，和发布页对应文件的校验值比对。再用 <code>nvidia-smi</code> 确认要用哪张卡。下面把模型放在当前目录的 <code>models/</code>，以选编号为 1 的 GPU 为例。<a href="https://github.com/ggml-org/llama.cpp/releases/tag/b13065">llama.cpp b13065</a> · <a href="https://github.com/ggml-org/llama.cpp/blob/b13065/tools/server/README.md">该版本的服务参数</a></p>
+          <pre><code>MODEL=./models/Qwen4-35B-A3B-Uncensored-Q6_K.gguf
+sha256sum "$MODEL"
+nvidia-smi --query-gpu=index,uuid,memory.free --format=csv
+
+CUDA_VISIBLE_DEVICES=1 llama-server \
+  --model "$MODEL" --alias qwen4-35b-a3b-q6-k \
+  --host 127.0.0.1 --port 8189 --timeout 3600 \
+  --ctx-size 524288 --parallel 1 --split-mode none \
+  --gpu-layers all --fit off --flash-attn on \
+  --cache-type-k q8_0 --cache-type-v q8_0 \
+  --override-tensor 'per_layer_token_embd=CPU' \
+  --load-mode none --lazy-mode off \
+  --batch-size 512 --ubatch-size 128 --jinja</code></pre>
+          <p><code>--override-tensor</code> 把 PLE 表放到 CPU 一侧，<code>--lazy-mode off</code> 关闭按需从磁盘读取该表。<code>--parallel 1</code> 让服务一次处理一个生成请求。这里仅加载文本主模型，测试也只做了文本推理。刚开始复现可以先把 <code>--ctx-size</code> 改成 32768，确认模型能加载、短对话能跑，再调到 524288。</p>
+          <p>服务启动后，在服务器上用 <code>curl -fsS http://127.0.0.1:8189/v1/models</code> 看它报出的模型 ID。本机只想临时试聊的话，可以用 SSH 转发服务器的回环端口。连上后打开 <code>http://127.0.0.1:8189/</code> 就能用自带的网页。</p>
+          <pre><code>ssh -N -L 127.0.0.1:8189:127.0.0.1:8189 user@gpu.example.com</code></pre>
+
+          <h2 id="verify">怎么验证接近 512K 时还能读到开头</h2>
+          <p>我先跑了中文多轮对话，让模型接着上一轮的问题回答。长输入另外测一次。在文本开头放一个平时不会出现的校验词，中间填长文本，在末尾只问开头的校验词是什么。输入长度按模型的 tokenizer 算，不能拿字符数当 token 数。跑的时候看服务日志和显存，结束后对照模型是否原样返回了校验词。</p>
+          <div class="table-scroll" role="region" tabindex="0" aria-label="单张 A100 的长输入测试结果">
+            <table style="min-width: 0">
+              <thead><tr><th scope="col">验收项</th><th scope="col">结果</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">服务配置</th><td>单张 A100 40 GB，一路纯文本请求，上下文 524,288 token</td></tr>
+                <tr><th scope="row">实际输入</th><td>520,000 token</td></tr>
+                <tr><th scope="row">输出检查</th><td>正确找回放在输入开头的校验词</td></tr>
+                <tr><th scope="row">整次请求耗时</th><td>6 分 25 秒</td></tr>
+                <tr><th scope="row">显存峰值</th><td>35.4 GiB</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>512K 是模型看到的整轮 token 额度，系统提示、历史记录、当前输入和输出都要从这里扣。52 万 token 的输入离上限只差 4,288，问答时还需要给输出留位置。这次测的是单条长文本里的定点查找。整理多份文档或者要求它跨段推理时，还要拿自己的问题再测一遍。</p>
+
+          <h2 id="opencode">最后接进 OpenCode</h2>
+          <p>我给服务加了带 API Key 的 HTTPS 入口，后端仍然只监听回环地址。个人使用的 Key 和共享的 Key 分开，别人用共享 Key 也能连接同一个模型。用了私有 CA 的话，先让客户端信任它。下面是 OpenCode 里需要合并进去的一段配置，示例地址换成自己的 HTTPS 入口，模型 ID 要和服务端 <code>--alias</code> 或 <code>/v1/models</code> 的返回值一致。<a href="https://opencode.ai/docs/providers/#configure-a-custom-provider">OpenCode 自定义模型提供方</a></p>
+          <pre><code>{
+  "providers": {
+    "local-qwen4": {
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://llm.example.com/v1",
+        "apiKey": "{env:QWEN_API_KEY}"
+      },
+      "models": {
+        "qwen4-35b-a3b-q6-k": {
+          "name": "Qwen4 35B Q6_K",
+          "limit": { "context": 524288, "output": 16384 }
+        }
+      }
+    }
+  }
+}</code></pre>
+          <p>我用 OpenCode CLI 实测了流式回复和 <code>Read</code> 工具调用，让它读一个测试文件，核对返回内容。多人同时发生成请求时会排队。我当时更在意单路长上下文和把另一张卡留出来，所以保留了这个配置。如果日常只是聊几句或读几段日志，可以先把上下文开小一些，等确实要塞长文档时再调大。</p>
+        </div>
+      </div>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-row"><span>© 2026 haifeng</span><a href="../../index.html#posts">返回文章列表</a></div>
+  </footer>
+</body>
+</html>

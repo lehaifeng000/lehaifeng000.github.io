@@ -1,4 +1,5 @@
 https://lehaifeng000.github.io/
+https://lehaifeng000.github.io/posts/qwen4-a100-512k/index.html
 https://lehaifeng000.github.io/posts/fpga-multi-sink-routing/index.html
 https://lehaifeng000.github.io/posts/dual-wan-policy-routing/index.html
 https://lehaifeng000.github.io/posts/keydebounce/index.html
