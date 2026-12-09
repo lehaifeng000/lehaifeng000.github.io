@@ -57,6 +57,7 @@
             <summary>本文目录</summary>
             <ol>
               <li><a href="#why">为什么想只用一张卡</a></li>
+              <li><a href="#download">下载我用的去审核版 Q6_K 权重</a></li>
               <li><a href="#memory">47.5 GiB 的权重怎么装进一张 40 GB 卡</a></li>
               <li><a href="#launch">用 llama.cpp 启动 512K 服务</a></li>
               <li><a href="#verify">怎么验证接近 512K 时还能读到开头</a></li>
@@ -69,6 +70,17 @@
           <p>我想在服务器上跑一个可以接进 OpenCode 的 Qwen4。碰到长日志或者多份文档时，可以一起丢进去对照，平时也可以拿来跑普通对话和工具调用。机器有两张 A100，每张 40 GB，另一张还有别的任务在用。我先想弄清楚一件事：只拿一张卡，能不能跑高一点的量化精度，还能把上下文开到 512K？</p>
           <p>最后我用的是 Qwen4-35B-A3B 的社区 <code>Q6_K</code> GGUF。<strong>单张卡实测接收了 520,000 token，找回了长输入开头的校验词。整次耗时 6 分 25 秒，显存峰值 35.4 GiB。</strong> 下面按我配环境时的顺序写。</p>
 
+          <h2 id="download">下载我用的去审核版 Q6_K 权重</h2>
+          <p>这次部署用的是 OpenUncensored 发布的社区去审核版。下载 <code>Qwen4-35B-A3B-Uncensored-Q6_K.gguf</code> 这一个文件就可以复现本文的纯文本部署，大小约 51.0 GB。直链已固定到实测用的版本。<a href="https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF/resolve/81a0b3d826fcfb27cdc3a04ee91df94218a451d7/Qwen4-35B-A3B-Uncensored-Q6_K.gguf?download=true">下载 Q6_K GGUF</a> · <a href="https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF/tree/81a0b3d826fcfb27cdc3a04ee91df94218a451d7">查看发布文件</a></p>
+          <p>也可以用 Hugging Face CLI 把这份权重下载到 <code>models/</code>。下完后运行最后两行，看到 <code>OK</code> 再启动服务。<a href="https://huggingface.co/docs/huggingface_hub/guides/cli#hf-download">Hugging Face CLI 用法</a></p>
+          <pre><code>hf download OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF \
+  Qwen4-35B-A3B-Uncensored-Q6_K.gguf \
+  --revision 81a0b3d826fcfb27cdc3a04ee91df94218a451d7 \
+  --local-dir ./models
+
+SHA256=ec86bd1014fd5b7fa216a745a90ccc67b9151f9e6be1cf022e2aa286f2e2db12
+printf '%s  %s\n' "$SHA256" './models/Qwen4-35B-A3B-Uncensored-Q6_K.gguf' | sha256sum -c -</code></pre>
+
           <h2 id="memory">47.5 GiB 的权重怎么装进一张 40 GB 卡</h2>
           <p>这份 GGUF 文件约 51.0 GB，换成二进制单位约 47.5 GiB。其中约 20.3 GiB 是 PLE，也就是模型按相邻 token 组合查的一张嵌入表。它可以留在系统内存。剩下的主体权重由 GPU 加载，GPU 上还要给对话的 KV 缓存和计算缓冲留空间。<a href="https://huggingface.co/blog/qwen4#what-is-new-with-qwen4">Qwen4 架构说明</a> · <a href="https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF">社区权重和文件列表</a></p>
           <figure>
@@ -78,9 +90,8 @@
           <p><code>Q6_K</code> 是模型权重的量化档位。上下文另有一份 KV 缓存，用来复用已经处理过的 token。我给 K 和 V 都选了 <code>q8_0</code>，同时开启 Flash Attention。PLE 占用的系统内存也要提前留够，还要算上同一台机器正在运行的其他任务。</p>
 
           <h2 id="launch">用 llama.cpp 启动 512K 服务</h2>
-          <p>我用的是 Linux 上的 CUDA 版 <code>llama.cpp b13065</code>。权重下完后，先用 <code>sha256sum</code> 算文件的 SHA-256，和发布页对应文件的校验值比对。再用 <code>nvidia-smi</code> 确认要用哪张卡。下面把模型放在当前目录的 <code>models/</code>，以选编号为 1 的 GPU 为例。<a href="https://github.com/ggml-org/llama.cpp/releases/tag/b13065">llama.cpp b13065</a> · <a href="https://github.com/ggml-org/llama.cpp/blob/b13065/tools/server/README.md">该版本的服务参数</a></p>
+          <p>我用的是 Linux 上的 CUDA 版 <code>llama.cpp b13065</code>。权重校验通过后，用 <code>nvidia-smi</code> 确认要用哪张卡。下面把模型放在当前目录的 <code>models/</code>，以选编号为 1 的 GPU 为例。<a href="https://github.com/ggml-org/llama.cpp/releases/tag/b13065">llama.cpp b13065</a> · <a href="https://github.com/ggml-org/llama.cpp/blob/b13065/tools/server/README.md">该版本的服务参数</a></p>
           <pre><code>MODEL=./models/Qwen4-35B-A3B-Uncensored-Q6_K.gguf
-sha256sum "$MODEL"
 nvidia-smi --query-gpu=index,uuid,memory.free --format=csv
 
 CUDA_VISIBLE_DEVICES=1 llama-server \
