@@ -11,6 +11,7 @@ from xml.etree import ElementTree as ET
 SITE = "https://lehaifeng000.github.io"
 ROOT = Path(__file__).resolve().parents[1] / "docs"
 POST = re.compile(r"posts/[a-z0-9][a-z0-9-]*/index\.html")
+COLUMN = "wow/index.html"
 BLOCK = re.compile(r"(?ms)^  <!-- Search metadata -->\n.*?^  <!-- End search metadata -->\n")
 AUTHOR = {"@type": "Person", "name": "haifeng", "url": "https://github.com/lehaifeng000"}
 SITEMAP_NAMESPACE = "http://www.sitemaps.org/schemas/sitemap/0.9"
@@ -33,8 +34,7 @@ class Page(HTMLParser):
             self.lang = values.get("lang", "")
         if tag == "a":
             link = values.get("href", "")
-            if POST.fullmatch(link):
-                self.links.append(link)
+            self.links.append(link)
         if tag == "h1":
             self.heading = []
         if tag == "meta" and values.get("name") == "description":
@@ -57,14 +57,15 @@ def page_metadata(path, url, html, is_index):
     if len(page.descriptions) != 1 or not page.descriptions[0].strip():
         raise ValueError(f"{path}: expected one nonempty description")
 
+    is_column = path == ROOT / COLUMN
     schema = {
         "@context": "https://schema.org",
-        "@type": "WebSite" if is_index else "BlogPosting",
+        "@type": "WebSite" if is_index else ("CollectionPage" if is_column else "BlogPosting"),
         "url": url,
         "inLanguage": page.lang,
         "description": page.descriptions[0],
     }
-    if is_index:
+    if is_index or is_column:
         schema["name"] = page.headlines[0]
     else:
         schema["headline"] = page.headlines[0]
@@ -84,9 +85,17 @@ def page_metadata(path, url, html, is_index):
 
 def build():
     index = ROOT / "index.html"
-    entries = dict.fromkeys(Page(index.read_text(encoding="utf-8")).links)
+    links = Page(index.read_text(encoding="utf-8")).links
+    entries = dict.fromkeys(link for link in links if POST.fullmatch(link))
     if not entries:
         raise ValueError("No article links found on the homepage")
+    # Follow the published column only. Unlisted drafts stay out of the sitemap.
+    if COLUMN in links:
+        entries[COLUMN] = None
+        column = Page((ROOT / COLUMN).read_text(encoding="utf-8"))
+        for link in column.links:
+            if link.startswith("../") and POST.fullmatch(link[3:]):
+                entries[link[3:]] = None
     paths = [("index.html", SITE + "/")]
     paths.extend((entry, f"{SITE}/{entry}") for entry in entries)
 

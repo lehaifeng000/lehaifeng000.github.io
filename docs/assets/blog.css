@@ -32,6 +32,14 @@ img { max-width: 100%; display: block; }
 .site-header nav a, .footer-row a { font-size: .9rem; color: var(--muted); text-decoration: none; }
 .site-header nav a:hover, .footer-row a:hover, .site-mark:hover { color: var(--link); text-decoration: underline; }
 
+.wow-feature { display: block; margin-top: .85rem; text-decoration: none; }
+.wow-feature img { width: 100%; height: auto; aspect-ratio: 3 / 1; object-fit: cover; object-position: right; border-radius: 5px; margin-bottom: .55rem; }
+.wow-feature:hover, .wow-feature:focus-visible { text-decoration: underline; }
+@media (max-width: 27rem) {
+  .header-row { flex-wrap: wrap; gap: .25rem 1rem; }
+  .site-header nav { flex-wrap: wrap; }
+}
+
 .home { min-height: calc(100svh - 11.3rem); }
 .masthead { padding-block: 2.7rem 1.45rem; }
 .masthead h1 { font-size: 2.7rem; line-height: 1.25; }
