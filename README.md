@@ -6,7 +6,7 @@
 - [用双 WAN 路由器把内网和上网分开](https://lehaifeng000.github.io/posts/dual-wan-policy-routing/index.html)
 - [用 NumPy 手写一个 BP 神经网络](https://lehaifeng000.github.io/posts/numpy-bp/index.html)
 
-[魔兽专栏](https://lehaifeng000.github.io/wow/index.html) · 从乌鸦岭到洛丹伦
+[魔兽专栏](https://lehaifeng000.github.io/wow/index.html) · 从乌鸦岭到塞拉摩，三辑共 16 篇
 
 专栏目录在 `docs/wow/index.html`，配图在 `docs/wow/images/`。故事沿用博客文章模板，放在 `docs/posts/wow-主题/index.html`，以便共用阅读量和评论。新增故事时在专栏目录加入指向 `../posts/wow-主题/index.html` 的相对链接，并更新上一篇的导航。
 
